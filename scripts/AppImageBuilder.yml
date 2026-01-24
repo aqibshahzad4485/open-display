@@ -1,0 +1,46 @@
+version: 1
+script:
+  - rm -rf AppDir || true
+  - mkdir -p AppDir/usr/bin
+  - mkdir -p AppDir/usr/share/opendisplay
+  - cp -r ../linux-host/src/* AppDir/usr/share/opendisplay/
+  - ln -s /usr/bin/python3 AppDir/usr/bin/opendisplay
+
+AppDir:
+  path: ./AppDir
+  app_info:
+    id: com.opendisplay.host
+    name: OpenDisplay
+    icon: utilities-terminal
+    version: 0.1.0
+    exec: usr/bin/python3 usr/share/opendisplay/main.py
+    exec_args: "$@"
+  apt:
+    arch: amd64
+    sources:
+      - sourceline: 'deb [arch=amd64] http://archive.ubuntu.com/ubuntu/ jammy main universe restricted multiverse'
+        key_url: 'http://keyserver.ubuntu.com/pks/lookup?op=get&search=0x871920D1991BC93C'
+    include:
+      - python3
+      - python3-gi
+      - python3-gst-1.0
+      - gir1.2-gtk-4.0
+      - gir1.2-adw-1
+      - gstreamer1.0-plugins-base
+      - gstreamer1.0-plugins-good
+      - gstreamer1.0-plugins-bad
+      - gstreamer1.0-plugins-ugly
+      - gstreamer1.0-vaapi
+      - adb
+      - xrandr
+    exclude:
+      - libsystemd0
+  runtime:
+    env:
+      PYTHONPATH: '${APPDIR}/usr/share/pyshared:${APPDIR}/usr/lib/python3/dist-packages'
+      GST_PLUGIN_SYSTEM_PATH: '${APPDIR}/usr/lib/x86_64-linux-gnu/gstreamer-1.0'
+
+AppImage:
+  arch: x86_64
+  update-information: guess
+  sign-key: None
