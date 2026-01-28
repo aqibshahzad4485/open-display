@@ -46,7 +46,7 @@ Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: $ARCH
-Depends: python3, python3-gi, python3-gst-1.0, adb, xrandr
+Depends: python3, python3-gi, python3-gst-1.0, adb, x11-xserver-utils
 Maintainer: Aqib <user@example.com>
 Description: Low latency secondary display host for Android
  OpenDisplay Host allows you to stream your Linux desktop to an Android device

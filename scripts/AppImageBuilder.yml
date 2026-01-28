@@ -17,9 +17,9 @@ AppDir:
     exec_args: "$@"
   apt:
     arch: amd64
+    allow_unauthenticated: true
     sources:
       - sourceline: 'deb [arch=amd64] http://archive.ubuntu.com/ubuntu/ jammy main universe restricted multiverse'
-        key_url: 'http://keyserver.ubuntu.com/pks/lookup?op=get&search=0x871920D1991BC93C'
     include:
       - python3
       - python3-gi

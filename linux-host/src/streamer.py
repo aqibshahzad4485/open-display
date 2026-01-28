@@ -27,16 +27,41 @@ class VideoStreamer:
         self.client_socket = None
         self.running = False
         
+        # Extend mode support
+        self.extend_mode = False
+        self.virtual_geometry = None  # (x, y, width, height)
+        
+        # Device info from client
+        self.device_info = None
+        self.device_info_callback = None  # Callback when device info received
+        self.client_disconnected_callback = None # Callback when client disconnects
+        
         self._server_thread = None
+    
+    def set_device_info_callback(self, callback):
+        """Set callback to be called when device info is received"""
+        self.device_info_callback = callback
+
+    def set_client_disconnected_callback(self, callback):
+        """Set callback to be called when client disconnects"""
+        self.client_disconnected_callback = callback
 
     def _build_pipeline_string(self):
         # Encoder settings:
         encoder = f"x264enc tune=zerolatency speed-preset=ultrafast bitrate={self.bitrate} key-int-max=30"
         
-        # SWITCH to ximagesrc (X11 Capture) to avoid permission popup issues for now.
-        # use-damage=0: Capture everything (no damage tracking issues)
+        # Build ximagesrc with optional region capture for extend mode
+        if self.extend_mode and self.virtual_geometry:
+            x, y, width, height = self.virtual_geometry
+            # Capture only the virtual display region
+            ximagesrc = f"ximagesrc startx={x} starty={y} endx={x+width} endy={y+height} use-damage=0"
+            logger.info(f"Extend mode: Capturing region {x},{y} {width}x{height}")
+        else:
+            # Mirror mode: Capture entire screen
+            ximagesrc = "ximagesrc use-damage=0"
+        
         pipeline_str = (
-            f"ximagesrc use-damage=0 ! "
+            f"{ximagesrc} ! "
             f"video/x-raw,framerate={self.fps}/1 ! "
             f"videoconvert ! "
             f"queue max-size-buffers=1 leaky=downstream ! "
@@ -47,11 +72,26 @@ class VideoStreamer:
         return pipeline_str
 
     def start_server(self):
-        self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server_socket.bind(('0.0.0.0', self.port))
-        self.server_socket.listen(1)
-        logger.info(f"Listening on port {self.port}...")
+        # Try ports 6100-6110 until we find one available
+        for port_attempt in range(self.port, self.port + 10):
+            try:
+                self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                self.server_socket.bind(('0.0.0.0', port_attempt))
+                self.server_socket.listen(1)
+                self.port = port_attempt  # Update to actual port used
+                logger.info(f"Listening on port {self.port}...")
+                break
+            except OSError as e:
+                if e.errno == 98:  # Address already in use
+                    logger.warning(f"Port {port_attempt} in use, trying next...")
+                    if self.server_socket:
+                        self.server_socket.close()
+                    continue
+                else:
+                    raise
+        else:
+            raise RuntimeError("Could not find available port in range 6100-6110")
         
         self.running = True
         self._server_thread = threading.Thread(target=self._accept_clients)
@@ -62,7 +102,37 @@ class VideoStreamer:
             try:
                 client, addr = self.server_socket.accept()
                 logger.info(f"Client connected from {addr}")
+                
+                # Close previous client if exists
+                if self.client_socket:
+                    try:
+                        self.client_socket.close()
+                    except:
+                        pass
+                
                 self.client_socket = client
+                
+                # Receive device info as first message
+                try:
+                    # Read length (4 bytes)
+                    length_bytes = client.recv(4)
+                    if len(length_bytes) == 4:
+                        info_length = struct.unpack('!I', length_bytes)[0]
+                        # Read device info JSON
+                        info_bytes = client.recv(info_length)
+                        if len(info_bytes) == info_length:
+                            self.device_info = json.loads(info_bytes.decode('utf-8'))
+                            logger.info(f"Received device info: {self.device_info}")
+                            
+                            # Notify callback if set
+                            if self.device_info_callback:
+                                self.device_info_callback(addr[0], self.device_info)
+                        else:
+                            logger.warning("Incomplete device info received")
+                    else:
+                        logger.warning("Could not read device info length")
+                except Exception as e:
+                    logger.error(f"Error receiving device info: {e}")
                 
                 # Start Input Receiver
                 threading.Thread(target=self._read_input_loop, daemon=True).start()
@@ -90,9 +160,23 @@ class VideoStreamer:
         if self.pipeline:
             self.pipeline.set_state(Gst.State.NULL)
             self.pipeline = None
+            logger.info("Pipeline stopped")
+            
         if self.client_socket:
+            try:
+                self.client_socket.shutdown(socket.SHUT_RDWR)
+            except:
+                pass
             self.client_socket.close()
             self.client_socket = None
+            logger.info("Client socket closed")
+            
+        # Notify callback
+        if self.client_disconnected_callback and self.device_info:
+             # We pass the device info so main can identify which device disconnected
+             # But main tracks this via other means too.
+             # We just need to trigger the refresh/update
+             self.client_disconnected_callback(self.device_info)
 
     def _on_new_sample(self, sink):
         # Callback when encoder has a frame
@@ -112,7 +196,7 @@ class VideoStreamer:
                 header = struct.pack('!I', length)
                 self.client_socket.sendall(header + data)
             except (BrokenPipeError, ConnectionResetError):
-                logger.info("Client disconnected")
+                logger.info("Client disconnected (write error)")
                 self.stop_streaming()
             finally:
                 buf.unmap(mapinfo)
@@ -126,6 +210,8 @@ class VideoStreamer:
                 # Blocking read for header
                 header = self.client_socket.recv(4)
                 if not header:
+                    logger.info("Client disconnected (closed)")
+                    self.stop_streaming()
                     break # Connection closed
                 
                 length = struct.unpack('!I', header)[0]
@@ -135,6 +221,8 @@ class VideoStreamer:
                     
                 data = self.client_socket.recv(length)
                 if not data:
+                    logger.info("Client disconnected (no data)")
+                    self.stop_streaming()
                     break
                 
                 # Here we would parse JSON and use uinput
@@ -142,8 +230,17 @@ class VideoStreamer:
                 # self.input_injector.inject(event)
                 
             except (ConnectionResetError, OSError):
+                logger.info("Client disconnected (read error)")
+                self.stop_streaming()
                 break
 
+    def set_extend_mode(self, enabled, virtual_geometry=None):
+        """Enable or disable extend mode"""
+        self.extend_mode = enabled
+        self.virtual_geometry = virtual_geometry
+        logger.info(f"Extend mode: {'enabled' if enabled else 'disabled'}")
+        if enabled and virtual_geometry:
+            logger.info(f"Virtual display geometry: {virtual_geometry}")
 
     def stop(self):
         self.running = False

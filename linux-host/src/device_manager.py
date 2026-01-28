@@ -36,33 +36,42 @@ class ADBManager:
         target_devices = [serial] if serial else self.get_devices()
         
         for device in target_devices:
-            # We forward host port 6100 to device port 6100
-            # Note: The request asks for Android -> Linux.
-            # If Linux acts as Server (listening on 6100), Android is Client.
-            # We need Android to be able to connect to Host.
-            # 'adb reverse tcp:6100 tcp:6100' allows Android to connect to localhost:6100 -> Host:6100
+            # Android app always connects to localhost:6100
+            # But we map it to whatever port the server is using on the host
+            # Command: adb reverse tcp:<android_port> tcp:<host_port>
             
-            # Wait, 'adb forward' maps HostPort -> DevicePort. Used when Host connects to Device Client.
-            # 'adb reverse' maps DevicePort -> HostPort. Used when Device connects to Host Server.
-            # Our architecture: Linux is Server (streamer.py listens). Android is Client.
-            # So we need 'adb reverse'.
-            
-            cmd = ["adb", "-s", device, "reverse", f"tcp:{self.port}", f"tcp:{self.port}"]
+            cmd = ["adb", "-s", device, "reverse", "tcp:6100", f"tcp:{self.port}"]
             try:
                 subprocess.run(cmd, check=True)
-                logger.info(f"Reverse forwarding set up for {device}")
+                logger.info(f"Reverse forwarding set up for {device}: Android 6100 -> Host {self.port}")
                 return True
             except subprocess.CalledProcessError as e:
                 logger.error(f"Failed to reverse forward for {device}: {e}")
         return False
 
-    def launch_app(self, package_name="com.opendisplay.client", activity=".MainActivity", serial=None):
+    def launch_app(self, package_name="com.opendisplay.client", activity=".MainActivity", serial=None, extras=None):
         target_devices = [serial] if serial else self.get_devices()
+        
+        # Build base command
+        base_cmd = ["adb", "-s", "DEVICE_SERIAL", "shell", "am", "start", "-n", f"{package_name}/{activity}"]
+        
+        # Add extras if provided
+        if extras:
+            for key, value in extras.items():
+                if isinstance(value, bool):
+                    base_cmd.extend(["--ez", key, str(value).lower()])
+                elif isinstance(value, int):
+                    base_cmd.extend(["--ei", key, str(value)])
+                else:
+                    base_cmd.extend(["--es", key, str(value)])
+        
         for device in target_devices:
-            cmd = ["adb", "-s", device, "shell", "am", "start", "-n", f"{package_name}/{activity}"]
+            # Replace placeholder with actual serial
+            cmd = [c.replace("DEVICE_SERIAL", device) if c == "DEVICE_SERIAL" else c for c in base_cmd]
+            
             try:
                 subprocess.run(cmd, check=True)
-                logger.info(f"Launched app on {device}")
+                logger.info(f"Launched app on {device} with extras: {extras}")
             except subprocess.CalledProcessError:
                 logger.error(f"Failed to launch app on {device}")
 
